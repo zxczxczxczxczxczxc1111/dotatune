@@ -2,10 +2,10 @@ namespace DotaTune.Core.Config;
 
 /// <summary>
 /// The minimalism autoexec.cfg the owner plays with, as lines of the DotaTune block
-/// (docs\minimalism-razbor.md, build 6967). Of its 73 lines the ten the game no longer has,
-/// the eight that set the game's own value and map_enable_portrait_worlds, which a plain config
-/// cannot run, are left out, and so are its minimap colours: the owner sets those on the colours
-/// page apart from the preset.
+/// (docs\minimalism-razbor.md). The preset leaves out the commands missing in build 6967 and
+/// dota_hero_auto_graball, removed by build 7001. It also leaves out default values,
+/// map_enable_portrait_worlds, which a plain config cannot run, and the separately configured
+/// minimap colours.
 /// </summary>
 public static class MinimalismPreset
 {
@@ -62,6 +62,5 @@ public static class MinimalismPreset
         new("sc_clutter_density_full_size", "0.04"),
         new("sc_shadow_depth_bias", "64"),
         new("con_enable", "1"),
-        new("dota_hero_auto_graball", "1"),
     ];
 }

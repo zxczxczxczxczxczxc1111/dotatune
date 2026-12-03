@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Text;
+using DotaTune.Core.Effects;
 using DotaTune.Core.Menu;
 
 namespace DotaTune.Tests;
@@ -144,6 +145,84 @@ public sealed class MenuBackgroundTests : IDisposable
         Assert.All(files.Values, v => Assert.Equal(menu.EmptyLayout, v));
         Assert.Empty(menu.PackFiles(MenuBackgroundKind.Game));
         Assert.All(MenuGameFiles.Pages, page => Assert.DoesNotContain(page, files.Keys));
+    }
+
+    [Theory]
+    [InlineData(MenuBackgroundKind.Picture, true)]
+    [InlineData(MenuBackgroundKind.Black, true)]
+    [InlineData(MenuBackgroundKind.Picture, false)]
+    public void The_home_background_uses_our_layout_and_the_event_page_keeps_its_own_layout(MenuBackgroundKind kind, bool hasOverride)
+    {
+        const string dashboard = "panorama/layout/dashboard.vxml_c";
+        const string eventPage = "panorama/layout/events/dark_carnival/background_dark_carnival.vxml_c";
+        const string ownPath = "panorama/layout/dotatune_background.vxml";
+        const string nativeBackground = "DOTABackgroundDarkCarnival";
+        Dictionary<string, byte[]> files = MenuGameFiles.All();
+        files[dashboard] = MenuGameFiles.Layout(MenuGameFiles.Panel(
+            "DOTADashboard", [],
+            MenuGameFiles.Panel("DOTADashboardBackgroundManager", hasOverride
+                ? [("id", "DashboardBackgroundManager"), ("override-background", nativeBackground)]
+                : [("id", "DashboardBackgroundManager")]),
+            MenuGameFiles.Panel("SomeOtherPanel", [("override-background", nativeBackground)])));
+        files[eventPage] = MenuGameFiles.Layout(MenuGameFiles.Panel(
+            nativeBackground, [], MenuGameFiles.Panel("DOTADarkCarnivalReward", [("id", "NextReward")])));
+        MenuGameFiles.AddTo(_steam, files);
+        GameMenuBackground menu = GameMenuBackground.Read(DotaFolder);
+
+        Dictionary<string, byte[]> pack = menu.PackFiles(kind, MenuGameFiles.Png(1920, 1080));
+
+        Assert.Contains(eventPage, menu.Pages);
+        Assert.DoesNotContain(eventPage, pack.Keys);
+        Assert.Equal(kind == MenuBackgroundKind.Black ? menu.EmptyLayout : menu.DefaultLayout, pack[ownPath + "_c"]);
+        Kv3Value[] panels = [.. PanoramaLayout.Nodes(PanoramaLayout.Tree(pack[dashboard])).Where(node => node["eType"]?.Text == "PANEL")];
+        Kv3Value manager = Assert.Single(panels, node => node["name"]?.Text == "DOTADashboardBackgroundManager");
+        Kv3Value attribute = Assert.Single(manager["vecChildren"]?.Items ?? [], node => node["name"]?.Text == "override-background");
+        Assert.Equal("s2r://" + ownPath, attribute["child"]?["name"]?.Text);
+        Kv3Value otherPanel = Assert.Single(panels, node => node["name"]?.Text == "SomeOtherPanel");
+        Assert.Equal(nativeBackground, otherPanel["child"]?["child"]?["name"]?.Text);
+        Assert.Empty(menu.PackFiles(MenuBackgroundKind.Game));
+    }
+
+    [Theory]
+    [InlineData("s2r://panorama/layout/dashboard_background_monster_hoard_2026.vxml")]
+    [InlineData("file://{resources}/layout/dashboard_background_monster_hoard_2026.xml")]
+    public void The_dashboard_stays_the_games_when_its_background_is_already_replaced(string background)
+    {
+        const string dashboard = "panorama/layout/dashboard.vxml_c";
+        Dictionary<string, byte[]> files = MenuGameFiles.All();
+        files[dashboard] = MenuGameFiles.Layout(MenuGameFiles.Panel("DOTADashboard", [],
+            MenuGameFiles.Panel("DOTADashboardBackgroundManager", [("override-background", background)])));
+        MenuGameFiles.AddTo(_steam, files);
+        GameMenuBackground menu = GameMenuBackground.Read(DotaFolder);
+
+        Assert.DoesNotContain(dashboard, menu.PackFiles(MenuBackgroundKind.Picture, MenuGameFiles.Png(1920, 1080)).Keys);
+        Assert.DoesNotContain(dashboard, menu.PackFiles(MenuBackgroundKind.Black).Keys);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_dashboard_without_a_readable_background_manager_cannot_install_a_background(bool hasDashboard)
+    {
+        const string dashboard = "panorama/layout/dashboard.vxml_c";
+        Dictionary<string, byte[]> files = MenuGameFiles.All();
+        if (hasDashboard)
+        {
+            files[dashboard] = MenuGameFiles.Layout(MenuGameFiles.Panel("DOTADashboard", [], MenuGameFiles.Panel("Panel", [])));
+        }
+        else
+        {
+            files.Remove(dashboard);
+        }
+
+        MenuGameFiles.AddTo(_steam, files);
+        GameMenuBackground menu = GameMenuBackground.Read(DotaFolder);
+
+        Assert.False(menu.CanShowPicture);
+        Assert.False(menu.CanShowBlack);
+        Assert.Throws<InvalidOperationException>(() => menu.PackFiles(MenuBackgroundKind.Picture, MenuGameFiles.Png(1920, 1080)));
+        Assert.Throws<InvalidOperationException>(() => menu.PackFiles(MenuBackgroundKind.Black));
+        Assert.Empty(menu.PackFiles(MenuBackgroundKind.Game));
     }
 
     [Fact]

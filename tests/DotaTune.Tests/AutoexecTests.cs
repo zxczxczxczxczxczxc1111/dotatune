@@ -114,6 +114,7 @@ public class AutoexecTests
         IReadOnlyList<ConfigLine> alone = new GameConfig { Minimalism = true }.Lines();
         Assert.Equal(MinimalismPreset.Lines, alone);
         Assert.Contains(new ConfigLine("r_dota_color_correction", "0"), alone);
+        Assert.DoesNotContain(alone, l => l.Name == "dota_hero_auto_graball");
         Assert.DoesNotContain(alone, l => GameConfig.ColorNames.Contains(l.Name));
         Assert.Equal(alone.Count, alone.Select(l => l.Name).Distinct().Count());
 

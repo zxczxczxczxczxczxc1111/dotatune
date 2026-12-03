@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Text;
 
 namespace DotaTune.Core.Effects;
 
@@ -14,13 +15,16 @@ public static class CompiledResource
 
     /// <summary>The bytes of the DATA block.</summary>
     /// <exception cref="InvalidDataException">Not a resource, or it has no DATA block at its end.</exception>
-    public static ReadOnlySpan<byte> Data(ReadOnlySpan<byte> resource) => resource.Slice(DataEntry(resource).Offset);
+    public static ReadOnlySpan<byte> Data(ReadOnlySpan<byte> resource) => resource.Slice(LastEntry(resource, "DATA"u8).Offset);
 
     /// <summary>A copy of the resource with another DATA block and the file size in the header to match.</summary>
     /// <exception cref="InvalidDataException">Not a resource, or it has no DATA block at its end.</exception>
-    public static byte[] WithData(ReadOnlySpan<byte> resource, ReadOnlySpan<byte> data)
+    public static byte[] WithData(ReadOnlySpan<byte> resource, ReadOnlySpan<byte> data) => WithLastBlock(resource, "DATA"u8, data);
+
+    /// <summary>A copy of the resource with its final block replaced.</summary>
+    internal static byte[] WithLastBlock(ReadOnlySpan<byte> resource, ReadOnlySpan<byte> name, ReadOnlySpan<byte> data)
     {
-        (int entry, int offset) = DataEntry(resource);
+        (int entry, int offset) = LastEntry(resource, name);
         var copy = new byte[checked(offset + data.Length)];
         resource[..offset].CopyTo(copy);
         data.CopyTo(copy.AsSpan(offset));
@@ -58,11 +62,11 @@ public static class CompiledResource
         return null;
     }
 
-    private static (int Entry, int Offset) DataEntry(ReadOnlySpan<byte> resource)
+    private static (int Entry, int Offset) LastEntry(ReadOnlySpan<byte> resource, ReadOnlySpan<byte> name)
     {
         foreach (int entry in Entries(resource))
         {
-            if (!resource.Slice(entry, 4).SequenceEqual("DATA"u8))
+            if (!resource.Slice(entry, 4).SequenceEqual(name))
             {
                 continue;
             }
@@ -70,13 +74,13 @@ public static class CompiledResource
             long offset = entry + 4 + (long)U32(resource, entry + 4);
             if (offset + U32(resource, entry + 8) != resource.Length)
             {
-                throw Broken("the DATA block is not the end of the file");
+                throw Broken($"the {Encoding.ASCII.GetString(name)} block is not the end of the file");
             }
 
             return (entry, (int)offset);
         }
 
-        throw Broken("no DATA block");
+        throw Broken($"no {Encoding.ASCII.GetString(name)} block");
     }
 
     /// <summary>Positions of the block table entries.</summary>

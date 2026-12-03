@@ -84,7 +84,7 @@ internal static class MenuGameFiles
         Kv3Value root = Node("ROOT", null, [Node("STYLES", null, [Node("INCLUDE", null, [])]), panel]);
         Kv3Value ast = Kv3Value.Object(Kv3Flag.None, [new Kv3Member("m_pRoot", root)]);
         Kv3Value document = Kv3Value.Object(Kv3Flag.None, [new Kv3Member("m_AST", ast)]);
-        return WithBlocks(("LaCo", Kv3Binary.Write(new Kv3Document(Guid.Empty, document))), ("DATA", new byte[8]));
+        return WithBlocks(("DATA", new byte[8]), ("LaCo", Kv3Binary.Write(new Kv3Document(Guid.Empty, document))));
     }
 
     /// <summary>A panel node with its attributes first and then its panels, as the compiler writes them.</summary>
@@ -121,6 +121,9 @@ internal static class MenuGameFiles
     {
         var files = new Dictionary<string, byte[]>(StringComparer.Ordinal)
         {
+            ["panorama/layout/dashboard.vxml_c"] = Layout(Panel(
+                "DOTADashboard", [], Panel("DOTADashboardBackgroundManager",
+                    [("id", "DashboardBackgroundManager"), ("override-background", "s2r://panorama/layout/dashboard_background_monster_hoard_2026.vxml")]))),
             [DefaultLayout] = DefaultTree(),
             ["panorama/layout/dashboard_background_greenscreen.vxml_c"] = Layout(Panel("Panel", [("class", "DashboardBackgroundGreenscreen")])),
             ["panorama/layout/dashboard_background_loadout_treasure.vxml_c"] = TreasureTree(),

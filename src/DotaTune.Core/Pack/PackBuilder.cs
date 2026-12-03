@@ -36,6 +36,28 @@ public static class PackBuilder
 {
     public const string AppName = "DotaTune";
 
+    /// <summary>Reads just the marker from an installed single-file pack.</summary>
+    public static PackMarker? ReadMarker(string path)
+    {
+        using var package = new Package();
+        try
+        {
+            package.Read(path);
+            PackageEntry? entry = package.FindEntry(Game.LanguageFolders.MarkerPath);
+            if (entry is null || entry.ArchiveIndex != Package.DirectoryArchiveIndex || entry.TotalLength > 64 * 1024)
+            {
+                return null;
+            }
+
+            package.ReadEntry(entry, out byte[] marker, validateCrc: true);
+            return JsonSerializer.Deserialize(marker, PackJsonContext.Default.PackMarker);
+        }
+        catch (Exception ex) when (ex is JsonException || Game.GameArchive.IsDamage(ex))
+        {
+            throw new InvalidDataException("The pack marker cannot be read", ex);
+        }
+    }
+
     /// <summary>
     /// Builds a single-file pakNN_dir.vpk in memory: the marker plus the given files.
     /// Paths inside are ASCII with forward slashes, the way the game names its files.

@@ -45,6 +45,7 @@ public sealed partial class UpdateNews : ObservableObject
     /// <summary>A pack of an earlier version is in the game and not built again yet.</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ShowRebuild), nameof(ShowClose))]
+    [NotifyCanExecuteChangedFor(nameof(RebuildCommand))]
     private bool _packIsOld;
 
     [ObservableProperty]
@@ -61,8 +62,8 @@ public sealed partial class UpdateNews : ObservableObject
 
     /// <summary>
     /// At start, before any page reads the settings. Opens the card on the first start of a newer
-    /// version, also after a version before 0.3.0, which kept no number, and records the newest
-    /// version that started.
+    /// version, also after a version before 0.3.0, which kept no number. A pack to rebuild keeps
+    /// the previous version on record so closing the card postpones the offer to the next start.
     /// "Every effect group" is written out as the list of today's groups, so a group a later
     /// version adds stays off until the player turns it on.
     /// </summary>
@@ -77,22 +78,27 @@ public sealed partial class UpdateNews : ObservableObject
 
         string current = AppServices.AppVersion;
         bool updated = settings.LastVersion is { } last ? IsOlder(last, current) : earlierRun;
-        // Never lowered: an older build started from the sources would bring the card back to the installed one.
-        string record = settings.LastVersion is { } seen && IsOlder(current, seen) ? seen : current;
-        if (!string.Equals(settings.LastVersion, record, StringComparison.Ordinal) || settings.EffectGroups is null)
+        InstallState? pack = null;
+        bool packStateReadable = true;
+        if (updated)
         {
             try
             {
-                _settings.Save(settings with { LastVersion = record, EffectGroups = settings.EffectGroups ?? EffectRules.All });
+                pack = _packs.Current;
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (InvalidDataException)
             {
-                // The card then shows again at the next start, nothing worse.
-                _log.Error("Could not record the version in the settings", ex);
+                // The game page reports the unreadable record. Keep the offer pending in case it is recovered.
+                packStateReadable = false;
             }
         }
 
-        if (!updated)
+        // After "Later", the player may have built the pack from a page instead of this card.
+        bool alreadyRebuilt = pack is not null && IsCurrentPack(pack, current);
+        PackIsOld = pack is not null && !alreadyRebuilt;
+        SaveSettings(settings, packStateReadable && !PackIsOld);
+
+        if (!updated || alreadyRebuilt)
         {
             return;
         }
@@ -100,20 +106,48 @@ public sealed partial class UpdateNews : ObservableObject
         Notes = ReleaseNotes.For(current);
         OnPropertyChanged(nameof(Notes));
         OnPropertyChanged(nameof(HasNotes));
-        try
-        {
-            PackIsOld = _packs.Current is not null;
-        }
-        catch (InvalidDataException)
-        {
-            // install.json is unreadable: the game page tells about it, there is nothing to rebuild from.
-            PackIsOld = false;
-        }
-
         PackNote = PackIsOld ? Strings.NewsPackOld : null;
         IsOpen = HasNotes || PackIsOld;
-        _log.Info($"First start after an update from {settings.LastVersion ?? "a version before 0.3.0"} to {current}: " +
-            $"{Notes.Count} note lines, {(PackIsOld ? "a pack to rebuild" : "no pack")}");
+        _log.Info($"Update news from {settings.LastVersion ?? "a version before 0.3.0"} to {current}: " +
+            $"{Notes.Count} note lines, {(PackIsOld ? "a pack to rebuild" : "no pack to rebuild")}");
+    }
+
+    private bool IsCurrentPack(InstallState pack, string current)
+    {
+        try
+        {
+            PackMarker? marker = PackBuilder.ReadMarker(pack.PakPath);
+            return marker is { App: PackBuilder.AppName, Version: { } version }
+                && string.Equals(marker.GameBuild, pack.GameBuild, StringComparison.Ordinal)
+                && (string.Equals(version, current, StringComparison.Ordinal) || IsOlder(current, version));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
+        {
+            // The install record can still rebuild a pack whose file is gone or unreadable.
+            _log.Warning($"Could not read the installed pack's version: {ex.Message}");
+            return false;
+        }
+    }
+
+    private void SaveSettings(AppSettings settings, bool confirmVersion)
+    {
+        string current = AppServices.AppVersion;
+        // Do not lower the recorded version when an older build runs from the sources.
+        string? record = confirmVersion && (settings.LastVersion is not { } last || !IsOlder(current, last))
+            ? current : settings.LastVersion;
+        if (string.Equals(settings.LastVersion, record, StringComparison.Ordinal) && settings.EffectGroups is not null)
+        {
+            return;
+        }
+
+        try
+        {
+            _settings.Save(settings with { LastVersion = record, EffectGroups = settings.EffectGroups ?? EffectRules.All });
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _log.Error("Could not record the version or effect groups in the settings", ex);
+        }
     }
 
     /// <summary>True when <paramref name="last"/> is an earlier version than <paramref name="current"/>; a number that does not parse is not.</summary>
@@ -125,15 +159,25 @@ public sealed partial class UpdateNews : ObservableObject
     [RelayCommand(CanExecute = nameof(CanRebuild))]
     private async Task RebuildAsync()
     {
+        if (!CanRebuild)
+        {
+            return;
+        }
+
         IsRebuilding = true;
         PackNote = Strings.NewsRebuilding;
         try
         {
             InstallRefusal? refusal = await Task.Run(_rebuild);
-            if (refusal is null)
+            if (refusal is null || (refusal == InstallRefusal.NothingToDo && _packs.Current is null))
             {
                 PackIsOld = false;
-                PackNote = Strings.NewsRebuilt;
+                PackNote = refusal is null ? Strings.NewsRebuilt : null;
+                // The rebuild runs in the background. Keep preferences changed since Detect.
+                if (_settings.TryLoad(out AppSettings settings))
+                {
+                    SaveSettings(settings, confirmVersion: true);
+                }
             }
             else
             {
@@ -151,5 +195,5 @@ public sealed partial class UpdateNews : ObservableObject
         }
     }
 
-    private bool CanRebuild => !IsRebuilding;
+    private bool CanRebuild => PackIsOld && !IsRebuilding;
 }

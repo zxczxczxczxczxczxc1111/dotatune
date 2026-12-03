@@ -21,11 +21,9 @@ public enum MenuBackgroundKind
 }
 
 /// <summary>
-/// The menu background files of the installed game. The dashboard loads one of its background
-/// layouts by name (an event, a treasure, the default one); the pack puts another layout of the
-/// same game under every one of those names that is a scene, a picture or an advert, so nothing is
-/// compiled and the files always come from the current build. Checked on build 6967: Valve's
-/// empty layout leaves a black menu, and the card does 65 W instead of 106 W at 120 FPS.
+/// The menu background files of the installed game. The pack replaces scenes, pictures and adverts
+/// with another layout from the same build. When the dashboard's usual background is a protected
+/// event page, the pack gives the background manager a separate layout to load by default.
 /// </summary>
 /// <param name="Layouts">The background layouts the pack replaces: scenes, pictures and adverts.</param>
 /// <param name="Pages">Layouts named as backgrounds that stay the game's: pages such as an event or a treasure preview, and any it cannot read.</param>
@@ -36,9 +34,11 @@ public enum MenuBackgroundKind
 public sealed partial record GameMenuBackground(
     IReadOnlyList<string> Layouts, IReadOnlyList<string> Pages, byte[] EmptyLayout, byte[]? DefaultLayout, byte[]? DefaultStyle, byte[]? PictureTemplate)
 {
+    public const string DashboardPath = "panorama/layout/dashboard.vxml_c";
     public const string EmptyLayoutPath = "panorama/layout/empty.vxml_c";
     public const string DefaultLayoutPath = "panorama/layout/dashboard_background_default.vxml_c";
     public const string DefaultStylePath = "panorama/styles/dashboard_background_default.vcss_c";
+    private const string OwnBackgroundPath = "panorama/layout/dotatune_background.vxml";
 
     /// <summary>
     /// The images of the default background, in the menu and in the menu during a match, and the
@@ -54,16 +54,17 @@ public sealed partial record GameMenuBackground(
     ];
 
     private const string TemplateFolder = "panorama/images/backgrounds/";
+    private (bool Supported, byte[]? Replacement) Dashboard { get; init; }
 
-    /// <summary>True when the menu can be made black: at least one layout is a background and not a page.</summary>
-    public bool CanShowBlack => Layouts.Count > 0;
+    /// <summary>True when there is a readable dashboard and at least one background that is safe to replace.</summary>
+    public bool CanShowBlack => Dashboard.Supported && Layouts.Count > 0;
 
     /// <summary>
     /// True when the game can show a picture: the default layout is a background and not a page, it and its
     /// style are as expected and there is a PNG texture to model on.
     /// </summary>
     public bool CanShowPicture =>
-        Layouts.Contains(DefaultLayoutPath) && DefaultLayout is not null && PictureTemplate is not null && DefaultStyle is not null
+        Dashboard.Supported && Layouts.Contains(DefaultLayoutPath) && DefaultLayout is not null && PictureTemplate is not null && DefaultStyle is not null
         && PanoramaStyle.WithPicture(DefaultStyle, PictureImages, 1, 1) is not null;
 
     /// <summary>Reads game\dota\pak01_dir.vpk. Only reads.</summary>
@@ -111,7 +112,12 @@ public sealed partial record GameMenuBackground(
                 .OrderBy(e => e.GetFullPath(), StringComparer.Ordinal)
                 .Select(e => ReadEntry(package, e))
                 .FirstOrDefault(PanoramaTexture.IsPngTexture);
-            return new GameMenuBackground(layouts, pages, ReadEntry(package, empty), defaultLayout, defaultStyle, template);
+            return new GameMenuBackground(layouts, pages, ReadEntry(package, empty), defaultLayout, defaultStyle, template)
+            {
+                Dashboard = package.FindEntry(DashboardPath) is { } dashboard
+                    ? PanoramaLayout.WithMenuBackground(ReadEntry(package, dashboard), OwnBackgroundPath, layouts)
+                    : default,
+            };
         }
         catch (Exception ex) when (GameArchive.IsDamage(ex))
         {
@@ -134,7 +140,8 @@ public sealed partial record GameMenuBackground(
     /// Pack files for the choice: nothing for the game's own background; the empty layout under every
     /// background for black; for a picture, the default layout under every background, the picture
     /// under both of its own names and the default stylesheet that shows it at its size and without
-    /// the 3D scene. The game's own images stay as they are.
+    /// the 3D scene. If the manager needs a separate default, the pack adds it with the updated
+    /// dashboard. The game's own images and protected pages stay as they are.
     /// </summary>
     /// <param name="picture">A PNG file, needed for <see cref="MenuBackgroundKind.Picture"/>.</param>
     /// <exception cref="InvalidOperationException">The game cannot show the choice: see <see cref="CanShowBlack"/> and <see cref="CanShowPicture"/>.</exception>
@@ -147,7 +154,7 @@ public sealed partial record GameMenuBackground(
             case MenuBackgroundKind.Black:
                 if (!CanShowBlack)
                 {
-                    throw new InvalidOperationException("Every background layout of the game is a page, the menu cannot be made black");
+                    throw new InvalidOperationException("The game's dashboard has no safe background route, the menu cannot be made black");
                 }
 
                 foreach (string layout in Layouts)
@@ -155,11 +162,12 @@ public sealed partial record GameMenuBackground(
                     files[layout] = EmptyLayout;
                 }
 
+                AddDashboard(files, EmptyLayout);
                 break;
             case MenuBackgroundKind.Picture:
                 ArgumentNullException.ThrowIfNull(picture);
                 (int width, int height) = PanoramaTexture.PngSize(picture) ?? throw new InvalidDataException("The picture is not a PNG file");
-                if (!Layouts.Contains(DefaultLayoutPath) || DefaultLayout is null || PictureTemplate is null || DefaultStyle is null
+                if (!Dashboard.Supported || !Layouts.Contains(DefaultLayoutPath) || DefaultLayout is null || PictureTemplate is null || DefaultStyle is null
                     || PanoramaStyle.WithPicture(DefaultStyle, PictureImages, width, height) is not { } style)
                 {
                     throw new InvalidOperationException("The game's default background is not as expected, a picture cannot be shown");
@@ -177,12 +185,22 @@ public sealed partial record GameMenuBackground(
                 }
 
                 files[DefaultStylePath] = style;
+                AddDashboard(files, DefaultLayout);
                 break;
             default:
                 break;
         }
 
         return files;
+    }
+
+    private void AddDashboard(Dictionary<string, byte[]> files, byte[] background)
+    {
+        if (Dashboard.Replacement is { } dashboard)
+        {
+            files[DashboardPath] = dashboard;
+            files[OwnBackgroundPath + "_c"] = background;
+        }
     }
 
     private static List<PackageEntry> Entries(Package package, string extension) =>
@@ -238,10 +256,105 @@ public static class PanoramaLayout
 
     /// <summary>The root node of the layout's tree.</summary>
     /// <exception cref="InvalidDataException">The file is not a compiled layout with a readable tree.</exception>
-    public static Kv3Value Tree(ReadOnlySpan<byte> layout)
+    public static Kv3Value Tree(ReadOnlySpan<byte> layout) => Tree(ReadLayout(layout));
+
+    private static Kv3Document ReadLayout(ReadOnlySpan<byte> layout)
     {
         byte[] block = CompiledResource.Block(layout, "LaCo"u8) ?? throw new InvalidDataException("no LaCo block");
-        return Kv3Binary.Read(block).Root["m_AST"]?["m_pRoot"] ?? throw new InvalidDataException("no layout tree");
+        return Kv3Binary.Read(block);
+    }
+
+    private static Kv3Value Tree(Kv3Document layout) =>
+        layout.Root["m_AST"]?["m_pRoot"] ?? throw new InvalidDataException("no layout tree");
+
+    // The manager uses its own override when the active page has no explicit background.
+    // Redirect that route, so the game can still open the event and reward layouts by name.
+    internal static (bool Supported, byte[]? Replacement) WithMenuBackground(
+        ReadOnlySpan<byte> dashboard, string background, IReadOnlyList<string> replaceable)
+    {
+        try
+        {
+            Kv3Document document = ReadLayout(dashboard);
+            Kv3Value root = Tree(document);
+            Kv3Value[] managers = [.. Nodes(root).Where(node => node["eType"]?.Text == "PANEL"
+                && node["name"]?.Text == "DOTADashboardBackgroundManager").Take(2)];
+            if (root["eType"]?.Text != "ROOT" || managers is not [var manager])
+            {
+                return default;
+            }
+
+            List<Kv3Value>? siblings = manager["vecChildren"]?.Items;
+            Kv3Value? only = manager["child"];
+            List<Kv3Value> children = siblings ?? (only is null ? [] : [only]);
+            Kv3Value[] overrides = [.. children.Where(node => node["eType"]?.Text == "PANEL_ATTRIBUTE"
+                && node["name"]?.Text == "override-background").Take(2)];
+            string path = "s2r://" + background;
+            switch (overrides)
+            {
+                case [var attribute] when attribute["child"] is { } value && value["eType"]?.Text == "PANEL_ATTRIBUTE_VALUE":
+                    if (UsesReplaceableBackground(value["name"]?.Text, replaceable))
+                    {
+                        return (true, null);
+                    }
+
+                    value.Set("name", Kv3Value.String(value["name"]?.Flag ?? Kv3Flag.None, path));
+                    break;
+                case []:
+                    Kv3Value addition = NamedNode("PANEL_ATTRIBUTE", "override-background", NamedNode("PANEL_ATTRIBUTE_VALUE", path));
+                    if (siblings is not null)
+                    {
+                        siblings.Insert(0, addition);
+                    }
+                    else if (only is not null)
+                    {
+                        manager.Members!.RemoveAll(member => member.Name == "child");
+                        manager.Set("vecChildren", Kv3Value.Array(Kv3Type.Array, Kv3Flag.None, [addition, only]));
+                    }
+                    else
+                    {
+                        manager.Set("child", addition);
+                    }
+
+                    break;
+                default:
+                    return default;
+            }
+
+            return (true, CompiledResource.WithLastBlock(dashboard, "LaCo"u8, Kv3Binary.Write(document)));
+        }
+        catch (InvalidDataException)
+        {
+            return default;
+        }
+    }
+
+    private static bool UsesReplaceableBackground(string? path, IReadOnlyList<string> replaceable)
+    {
+        const string s2r = "s2r://";
+        const string file = "file://{resources}/";
+        if (path is null)
+        {
+            return false;
+        }
+
+        if (path.StartsWith(s2r, StringComparison.Ordinal) && path.EndsWith(".vxml", StringComparison.Ordinal))
+        {
+            return replaceable.Contains(path[s2r.Length..] + "_c", StringComparer.Ordinal);
+        }
+
+        return path.StartsWith(file, StringComparison.Ordinal) && path.EndsWith(".xml", StringComparison.Ordinal)
+            && replaceable.Contains("panorama/" + path[file.Length..^4] + ".vxml_c", StringComparer.Ordinal);
+    }
+
+    private static Kv3Value NamedNode(string type, string name, Kv3Value? child = null)
+    {
+        List<Kv3Member> members = [new("eType", Kv3Value.String(Kv3Flag.None, type)), new("name", Kv3Value.String(Kv3Flag.None, name))];
+        if (child is not null)
+        {
+            members.Add(new Kv3Member("child", child));
+        }
+
+        return Kv3Value.Object(Kv3Flag.None, members);
     }
 
     /// <summary>

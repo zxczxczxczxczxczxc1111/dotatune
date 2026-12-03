@@ -40,7 +40,7 @@ public sealed record AppSettings
     /// <summary>The settings copy saved last, offered for a restore without picking a file.</summary>
     public string? LastBackup { get; init; }
 
-    /// <summary>The version that started last; null when the settings come from a version before 0.3.0 or none started yet.</summary>
+    /// <summary>The latest acknowledged version. An update stays unacknowledged while its pack needs rebuilding.</summary>
     public string? LastVersion { get; init; }
 }
 

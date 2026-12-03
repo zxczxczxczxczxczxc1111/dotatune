@@ -335,7 +335,7 @@ public class UpdateTests
         using var folder = new CyrillicTempFolder();
         using var steam = new FakeSteam();
         App.Services = AppServices.Create(Paths(folder), steam.Read);
-        Assert.Null(App.Services.InstallPack());
+        InstallEarlierPack(steam);
         App.Services.Settings.Save(new AppSettings { Language = "en" });
 
         UpdateNews news = App.Services.News;
@@ -347,13 +347,128 @@ public class UpdateTests
         Assert.Equal(ReleaseNotes.For(AppServices.AppVersion), news.Notes);
         AppSettings settings = App.Services.Settings.Load();
         Assert.Equal("en", settings.Language);
-        Assert.Equal(AppServices.AppVersion, settings.LastVersion);
+        Assert.Null(settings.LastVersion);
         Assert.Equal(EffectRules.All, settings.EffectGroups);
 
-        // The card shows once.
+        // A release from before LastVersion was recorded can postpone the rebuild too.
         news.IsOpen = false;
         news.Detect();
-        Assert.False(news.IsOpen);
+        Assert.True(news.IsOpen);
+    }
+
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Rebuild_of_a_ready_pack_is_offered_after_restart_until_it_succeeds(bool refused)
+    {
+        using var folder = new CyrillicTempFolder();
+        using var steam = new FakeSteam();
+        AppPaths paths = Paths(folder);
+        File.WriteAllText(Path.Combine(steam.GameRoot, "game", "dota", "steam.inf"), "ClientVersion=7004\nServerVersion=7004\nappID=570\n");
+        const string previous = "0.4.1";
+        App.Services = AppServices.Create(paths, steam.Read);
+        InstallState installed = InstallEarlierPack(steam, previous);
+        Assert.Equal(PackHealth.Ready, App.Services.Packs.Check(steam.Read()));
+        App.Services.Settings.Save(new AppSettings { LastVersion = previous });
+
+        UpdateNews news = App.Services.News;
+        news.Detect();
+        Assert.True(news.IsOpen);
+        if (refused)
+        {
+            steam.Running.Add("dota2");
+            news.RebuildCommand.Execute(null);
+            Pump(() => !news.IsRebuilding);
+            Assert.Equal(Strings.DotaRunningNote, news.PackNote);
+            Assert.Equal(installed.Sha1, App.Services.Packs.Current!.Sha1);
+            steam.Running.Clear();
+        }
+
+        App.Services = AppServices.Create(paths, steam.Read);
+        news = App.Services.News;
+        news.Detect();
+        Assert.True(news.IsOpen);
+        Assert.True(news.ShowRebuild);
+        AppSettings settings = App.Services.Settings.Load();
+        Assert.Equal(previous, settings.LastVersion);
+        Assert.Equal(EffectRules.All, settings.EffectGroups);
+
+        App.Services.Settings.Save(settings with { Language = "en", EffectGroups = [EffectGroup.Weather] });
+        news.RebuildCommand.Execute(null);
+        Pump(() => !news.IsRebuilding);
+        Assert.Equal(Strings.NewsRebuilt, news.PackNote);
+        Assert.False(news.PackIsOld);
+        Assert.False(news.RebuildCommand.CanExecute(null));
+        Assert.NotEqual(installed.Sha1, App.Services.Packs.Current!.Sha1);
+        Assert.Empty(App.Services.Packs.Current!.Effects!);
+
+        App.Services = AppServices.Create(paths, steam.Read);
+        App.Services.News.Detect();
+        Assert.False(App.Services.News.IsOpen);
+        AppSettings persisted = App.Services.Settings.Load();
+        Assert.Equal(AppServices.AppVersion, persisted.LastVersion);
+        Assert.Equal("en", persisted.Language);
+        Assert.Equal([EffectGroup.Weather], persisted.EffectGroups);
+    }
+
+    [AvaloniaTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_manually_replaced_or_removed_pack_does_not_need_another_rebuild(bool replace)
+    {
+        using var folder = new CyrillicTempFolder();
+        using var steam = new FakeSteam();
+        AppPaths paths = Paths(folder);
+        App.Services = AppServices.Create(paths, steam.Read);
+        InstallEarlierPack(steam);
+        App.Services.Settings.Save(new AppSettings { LastVersion = "0.1.0" });
+        App.Services.News.Detect();
+        Assert.True(App.Services.News.PackIsOld);
+
+        if (replace)
+        {
+            App.Services.News.IsOpen = false;
+            Assert.Null(App.Services.InstallPack());
+        }
+        else
+        {
+            App.Services.Packs.Remove(steam.Read());
+            UpdateNews news = App.Services.News;
+            news.RebuildCommand.Execute(null);
+            Pump(() => !news.IsRebuilding);
+            Assert.True(news.ShowClose);
+            Assert.False(news.ShowRebuild);
+        }
+
+        App.Services = AppServices.Create(paths, steam.Read);
+        App.Services.News.Detect();
+        Assert.False(App.Services.News.IsOpen);
+        Assert.Equal(AppServices.AppVersion, App.Services.Settings.Load().LastVersion);
+    }
+
+    [AvaloniaFact]
+    public void Rebuild_failure_keeps_the_offer_and_saved_preferences()
+    {
+        using var folder = new CyrillicTempFolder();
+        using var steam = new FakeSteam();
+        AppPaths paths = Paths(folder);
+        App.Services = AppServices.Create(paths, steam.Read);
+        InstallEarlierPack(steam);
+        const string previous = "0.1.0";
+        App.Services.Settings.Save(new AppSettings { LastVersion = previous, AutoAcceptDelay = 9 });
+        const string failure = "Cannot read the game archive";
+        var news = new UpdateNews(paths, App.Services.Settings, App.Services.Packs, Log(folder), () => throw new IOException(failure));
+        news.Detect();
+        news.RebuildCommand.Execute(null);
+        Pump(() => !news.IsRebuilding);
+        Assert.Equal(Format(Strings.PackErrorFormat, failure), news.PackNote);
+        Assert.True(news.ShowRebuild);
+        Assert.Equal(previous, App.Services.Settings.Load().LastVersion);
+        Assert.Equal(9, App.Services.Settings.Load().AutoAcceptDelay);
+
+        App.Services = AppServices.Create(paths, steam.Read);
+        App.Services.News.Detect();
+        Assert.True(App.Services.News.ShowRebuild);
     }
 
     [AvaloniaTheory]
@@ -452,7 +567,7 @@ public class UpdateTests
         using var folder = new CyrillicTempFolder();
         using var steam = new FakeSteam();
         App.Services = AppServices.Create(Paths(folder), steam.Read);
-        Assert.Null(App.Services.InstallPack());
+        InstallEarlierPack(steam);
         App.Services.Settings.Save(new AppSettings { Language = language });
         UiLanguage.Apply(UiLanguage.Resolve(language));
         App.Services.News.Detect();
@@ -589,6 +704,13 @@ public class UpdateTests
         Assert.Equal(older, UpdateNews.IsOlder(last, current));
 
     private static AppPaths Paths(CyrillicTempFolder folder) => new(Path.Combine(folder.Path, "Иван"), Path.Combine(folder.Path, "work"));
+
+    private static InstallState InstallEarlierPack(FakeSteam steam, string previous = "0.1.0")
+    {
+        byte[] pack = PackBuilder.Build(new PackMarker(PackBuilder.AppName, previous, steam.Read().Dota!.Build, DateTimeOffset.UnixEpoch),
+            new Dictionary<string, byte[]>());
+        return Assert.IsType<InstallState>(App.Services.Packs.Install(steam.Read, pack).State);
+    }
 
     private static FileLog Log(CyrillicTempFolder folder) => new(Path.Combine(folder.Path, "logs"));
 
